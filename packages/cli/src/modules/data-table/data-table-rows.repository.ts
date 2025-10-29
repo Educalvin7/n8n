@@ -33,6 +33,7 @@ import {
 	normalizeRows,
 	normalizeValueForDatabase,
 	quoteIdentifier,
+	resolvePath,
 	toSqliteGlobFromPercent,
 	toTableName,
 } from './utils/sql-utils';
@@ -59,9 +60,15 @@ function getConditionAndParams(
 	tableReference?: string,
 ): [string, Record<string, unknown>] {
 	const paramName = `filter_${index}`;
-	const columnRef = tableReference
-		? `${quoteIdentifier(tableReference, dbType)}.${quoteIdentifier(filter.columnName, dbType)}`
-		: quoteIdentifier(filter.columnName, dbType);
+	console.log('filterValue', filter.value, typeof filter.value);
+	const columnRef = resolvePath(
+		tableReference
+			? `${quoteIdentifier(tableReference, dbType)}.${quoteIdentifier(filter.columnName, dbType)}`
+			: quoteIdentifier(filter.columnName, dbType),
+		dbType,
+		filter.value,
+		filter.path,
+	);
 
 	if (filter.value === null) {
 		switch (filter.condition) {
@@ -73,7 +80,16 @@ function getConditionAndParams(
 	}
 
 	// For filters, we let TypeORM handle date conversion through parameterized queries.
-	const value = filter.value;
+	let value = filter.value;
+	let postfix = '';
+	if (typeof value === 'object' && !(value instanceof Date)) {
+		// value = JSON.stringify(value);
+		if (dbType === 'postgres') {
+			postfix = '::jsonb';
+		} else {
+			value = JSON.stringify(value);
+		}
+	}
 
 	// Handle operators that map directly to SQL operators
 	const operators: Record<string, string> = {
@@ -85,7 +101,15 @@ function getConditionAndParams(
 	};
 
 	if (operators[filter.condition]) {
-		return [`${columnRef} ${operators[filter.condition]} :${paramName}`, { [paramName]: value }];
+		if (typeof filter.value === 'boolean') {
+			// This ensures the same behavior between postgres and sqlite
+			return [`${columnRef} ${operators[filter.condition]} ${filter.value ? 1 : 0}`, {}];
+		}
+
+		return [
+			`${columnRef} ${operators[filter.condition]} :${paramName}${postfix}`,
+			{ [paramName]: value },
+		];
 	}
 
 	// Special handling for neq to include NULL values (only if value is not null!)
